@@ -31,7 +31,10 @@ public class SaleItem : BaseEntity
 
     public void Cancel()
     {
+        if (Cancelled) return;
+
         Cancelled = true;
+        TotalAmount = 0m;
     }
 
     private void ApplyDiscountRules()
