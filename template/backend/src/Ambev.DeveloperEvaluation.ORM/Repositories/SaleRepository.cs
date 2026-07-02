@@ -40,7 +40,25 @@ public class SaleRepository : ISaleRepository
 
     public async Task<Sale> UpdateAsync(Sale sale, CancellationToken cancellationToken = default)
     {
-        _context.Sales.Update(sale);
+        // Detach any tracked SaleItem entries so they don't conflict with the bulk delete
+        // or the re-insert below. EF Core's cascade / concurrency checks on those tracked
+        // objects are the source of DbUpdateConcurrencyException in the Update flow.
+        foreach (var entry in _context.ChangeTracker.Entries<SaleItem>().ToList())
+            entry.State = EntityState.Detached;
+
+        // Wipe all items for this sale at the DB level, then re-insert the current set.
+        // Works for all three call sites:
+        //   CancelSale   → same items re-inserted (unchanged data)
+        //   CancelItem   → same items re-inserted; the cancelled one carries Cancelled=true
+        //   UpdateSale   → old items gone, new items inserted
+        await _context.SaleItems
+            .Where(i => i.SaleId == sale.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        _context.SaleItems.AddRange(sale.Items);
+
+        _context.Entry(sale).State = EntityState.Modified;
+
         await _context.SaveChangesAsync(cancellationToken);
         await DispatchAndClearEventsAsync(sale, cancellationToken);
         return sale;
