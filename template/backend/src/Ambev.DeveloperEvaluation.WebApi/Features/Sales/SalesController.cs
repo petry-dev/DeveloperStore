@@ -25,9 +25,6 @@ public class SalesController : BaseController
     private readonly IMediator _mediator;
     private readonly IMapper _mapper;
 
-    /// <summary>
-    /// Initializes a new instance of SalesController
-    /// </summary>
     public SalesController(IMediator mediator, IMapper mapper)
     {
         _mediator = mediator;
@@ -39,7 +36,7 @@ public class SalesController : BaseController
     /// </summary>
     [HttpPost]
     [ProducesResponseType(typeof(ApiResponseWithData<CreateSaleResponse>), StatusCodes.Status201Created)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateSale([FromBody] CreateSaleRequest request, CancellationToken cancellationToken)
     {
         var validator = new CreateSaleRequestValidator();
@@ -59,7 +56,7 @@ public class SalesController : BaseController
     /// </summary>
     [HttpGet("{id}", Name = nameof(GetSale))]
     [ProducesResponseType(typeof(ApiResponseWithData<GetSaleResponse>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetSale([FromRoute] Guid id, CancellationToken cancellationToken)
     {
         var query = new GetSaleByIdQuery(id);
@@ -70,16 +67,21 @@ public class SalesController : BaseController
     }
 
     /// <summary>
-    /// Returns a paginated list of sales with optional filters
+    /// Returns a paginated list of sales.
+    /// Query params: _page, _size, _order (e.g. "totalAmount desc, saleDate asc"),
+    /// _minSaleDate, _maxSaleDate, saleNumber (supports * wildcards),
+    /// customerExternalId, branchExternalId, cancelled.
     /// </summary>
     [HttpGet]
-    [ProducesResponseType(typeof(ApiResponseWithData<ListSalesResult>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(PaginatedResponse<GetSaleByIdResult>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ListSales([FromQuery] ListSalesRequest request, CancellationToken cancellationToken)
     {
         var query = _mapper.Map<ListSalesQuery>(request);
         var result = await _mediator.Send(query, cancellationToken);
 
-        return Ok(result);
+        var paged = new PaginatedList<GetSaleByIdResult>(
+            result.Items.ToList(), result.TotalCount, result.CurrentPage, result.PageSize);
+        return OkPaginated(paged);
     }
 
     /// <summary>
@@ -87,8 +89,8 @@ public class SalesController : BaseController
     /// </summary>
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(ApiResponseWithData<UpdateSaleResponse>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSale([FromRoute] Guid id, [FromBody] UpdateSaleRequest request, CancellationToken cancellationToken)
     {
         var validator = new UpdateSaleRequestValidator();
@@ -105,11 +107,12 @@ public class SalesController : BaseController
     }
 
     /// <summary>
-    /// Cancels a sale
+    /// Cancels a sale (idempotency: second call returns 400)
     /// </summary>
     [HttpPatch("{id}/cancel")]
     [ProducesResponseType(typeof(ApiResponseWithData<CancelSaleResult>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CancelSale([FromRoute] Guid id, CancellationToken cancellationToken)
     {
         var command = new CancelSaleCommand { Id = id };
@@ -119,11 +122,11 @@ public class SalesController : BaseController
     }
 
     /// <summary>
-    /// Cancels a specific item within a sale
+    /// Cancels a specific item within a sale and recomputes TotalAmount
     /// </summary>
     [HttpPatch("{id}/items/{itemId}/cancel")]
     [ProducesResponseType(typeof(ApiResponseWithData<CancelSaleItemResult>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CancelSaleItem([FromRoute] Guid id, [FromRoute] Guid itemId, CancellationToken cancellationToken)
     {
         var command = new CancelSaleItemCommand { SaleId = id, ItemId = itemId };
