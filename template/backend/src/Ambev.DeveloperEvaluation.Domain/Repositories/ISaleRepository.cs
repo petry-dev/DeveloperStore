@@ -16,7 +16,11 @@ public interface ISaleRepository
     /// <summary>Persists changes to an existing sale</summary>
     Task<Sale> UpdateAsync(Sale sale, CancellationToken cancellationToken = default);
 
-    /// <summary>Returns a paginated, filtered, and sorted list of sales with the total count</summary>
+    /// <summary>
+    /// Returns a paginated, filtered, and sorted list of sales with the total count.
+    /// Wildcards on saleNumber: prefix * = EndsWith, suffix * = StartsWith, both = Contains.
+    /// orderTerms: ordered list of (field, descending) pairs; defaults to saleDate desc.
+    /// </summary>
     Task<(IEnumerable<Sale> Sales, int TotalCount)> ListAsync(
         int page,
         int size,
@@ -26,7 +30,6 @@ public interface ISaleRepository
         bool? cancelled = null,
         DateTime? minSaleDate = null,
         DateTime? maxSaleDate = null,
-        string orderBy = "saleDate",
-        bool orderDescending = true,
+        IReadOnlyList<(string Field, bool Descending)>? orderTerms = null,
         CancellationToken cancellationToken = default);
 }

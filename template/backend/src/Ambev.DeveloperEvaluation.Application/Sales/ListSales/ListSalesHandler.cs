@@ -23,6 +23,7 @@ public class ListSalesHandler : IRequestHandler<ListSalesQuery, ListSalesResult>
     {
         var size = Math.Clamp(query.Size, 1, 100);
         var page = Math.Max(query.Page, 1);
+        var orderTerms = ParseOrder(query.Order);
 
         var (sales, totalCount) = await _saleRepository.ListAsync(
             page, size,
@@ -32,17 +33,37 @@ public class ListSalesHandler : IRequestHandler<ListSalesQuery, ListSalesResult>
             query.Cancelled,
             query.MinSaleDate,
             query.MaxSaleDate,
-            query.OrderBy,
-            query.OrderDescending,
+            orderTerms,
             cancellationToken);
 
         return new ListSalesResult
         {
-            Sales = _mapper.Map<IEnumerable<GetSaleByIdResult>>(sales),
+            Items = _mapper.Map<IEnumerable<GetSaleByIdResult>>(sales),
             TotalCount = totalCount,
             CurrentPage = page,
-            PageSize = size,
-            TotalPages = (int)Math.Ceiling(totalCount / (double)size)
+            PageSize = size
         };
+    }
+
+    /// <summary>
+    /// Parses "_order" string like "totalAmount desc, saleDate asc" into ordered pairs.
+    /// Missing direction defaults to ascending. Empty string defaults to "saleDate desc".
+    /// </summary>
+    private static IReadOnlyList<(string Field, bool Descending)> ParseOrder(string? order)
+    {
+        if (string.IsNullOrWhiteSpace(order))
+            return [("saleDate", true)];
+
+        return order
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(term =>
+            {
+                var parts = term.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var field = parts[0];
+                var desc = parts.Length > 1 && parts[1].Equals("desc", StringComparison.OrdinalIgnoreCase);
+                return (field, desc);
+            })
+            .ToList()
+            .AsReadOnly();
     }
 }

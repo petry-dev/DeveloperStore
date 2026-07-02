@@ -2,40 +2,35 @@ using Ambev.DeveloperEvaluation.Domain.Entities;
 using Ambev.DeveloperEvaluation.Domain.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Rebus.Bus;
 
 namespace Ambev.DeveloperEvaluation.ORM.Repositories;
 
 /// <summary>
-/// Implementation of ISaleRepository using Entity Framework Core
+/// Implementation of ISaleRepository using Entity Framework Core.
+/// Domain events raised by the Sale aggregate are published via Rebus after SaveChanges.
 /// </summary>
 public class SaleRepository : ISaleRepository
 {
     private readonly DefaultContext _context;
     private readonly ILogger<SaleRepository> _logger;
+    private readonly IBus? _bus;
 
-    /// <summary>
-    /// Initializes a new instance of SaleRepository
-    /// </summary>
-    public SaleRepository(DefaultContext context, ILogger<SaleRepository> logger)
+    public SaleRepository(DefaultContext context, ILogger<SaleRepository> logger, IBus? bus = null)
     {
         _context = context;
         _logger = logger;
+        _bus = bus;
     }
 
-    /// <summary>
-    /// Creates a new sale and dispatches queued domain events via structured logging
-    /// </summary>
     public async Task<Sale> CreateAsync(Sale sale, CancellationToken cancellationToken = default)
     {
         await _context.Sales.AddAsync(sale, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
-        DispatchAndClearEvents(sale);
+        await DispatchAndClearEventsAsync(sale, cancellationToken);
         return sale;
     }
 
-    /// <summary>
-    /// Retrieves a sale by its unique identifier, including all items
-    /// </summary>
     public async Task<Sale?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _context.Sales
@@ -43,19 +38,18 @@ public class SaleRepository : ISaleRepository
             .FirstOrDefaultAsync(s => s.Id == id, cancellationToken);
     }
 
-    /// <summary>
-    /// Persists changes to an existing sale and dispatches queued domain events
-    /// </summary>
     public async Task<Sale> UpdateAsync(Sale sale, CancellationToken cancellationToken = default)
     {
         _context.Sales.Update(sale);
         await _context.SaveChangesAsync(cancellationToken);
-        DispatchAndClearEvents(sale);
+        await DispatchAndClearEventsAsync(sale, cancellationToken);
         return sale;
     }
 
     /// <summary>
-    /// Returns a filtered, sorted, and paginated list of sales
+    /// Returns a filtered, sorted, and paginated list of sales.
+    /// saleNumber supports wildcards: "ABC*" = StartsWith, "*Corp" = EndsWith, "*AB*" = Contains.
+    /// orderTerms: first pair uses OrderBy, subsequent pairs use ThenBy; defaults to saleDate desc.
     /// </summary>
     public async Task<(IEnumerable<Sale> Sales, int TotalCount)> ListAsync(
         int page,
@@ -66,8 +60,7 @@ public class SaleRepository : ISaleRepository
         bool? cancelled = null,
         DateTime? minSaleDate = null,
         DateTime? maxSaleDate = null,
-        string orderBy = "saleDate",
-        bool orderDescending = true,
+        IReadOnlyList<(string Field, bool Descending)>? orderTerms = null,
         CancellationToken cancellationToken = default)
     {
         var query = _context.Sales
@@ -76,7 +69,20 @@ public class SaleRepository : ISaleRepository
             .AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(saleNumber))
-            query = query.Where(s => s.SaleNumber.Contains(saleNumber));
+        {
+            var startsWild = saleNumber.StartsWith('*');
+            var endsWild = saleNumber.EndsWith('*');
+            var value = saleNumber.Trim('*');
+
+            if (startsWild && endsWild)
+                query = query.Where(s => s.SaleNumber.Contains(value));
+            else if (startsWild)
+                query = query.Where(s => s.SaleNumber.EndsWith(value));
+            else if (endsWild)
+                query = query.Where(s => s.SaleNumber.StartsWith(value));
+            else
+                query = query.Where(s => s.SaleNumber == value);
+        }
 
         if (customerExternalId.HasValue)
             query = query.Where(s => s.CustomerExternalId == customerExternalId.Value);
@@ -95,15 +101,7 @@ public class SaleRepository : ISaleRepository
 
         var totalCount = await query.CountAsync(cancellationToken);
 
-        query = orderBy.ToLowerInvariant() switch
-        {
-            "totalamount" => orderDescending
-                ? query.OrderByDescending(s => s.TotalAmount)
-                : query.OrderBy(s => s.TotalAmount),
-            _ => orderDescending
-                ? query.OrderByDescending(s => s.SaleDate)
-                : query.OrderBy(s => s.SaleDate)
-        };
+        query = ApplyOrdering(query, orderTerms);
 
         var items = await query
             .Skip((page - 1) * size)
@@ -113,10 +111,50 @@ public class SaleRepository : ISaleRepository
         return (items, totalCount);
     }
 
-    private void DispatchAndClearEvents(Sale sale)
+    private static IQueryable<Sale> ApplyOrdering(
+        IQueryable<Sale> query,
+        IReadOnlyList<(string Field, bool Descending)>? terms)
+    {
+        var effective = terms is { Count: > 0 } ? terms : [("saleDate", true)];
+
+        IOrderedQueryable<Sale>? ordered = null;
+        foreach (var (field, desc) in effective)
+        {
+            ordered = ordered is null
+                ? ApplyFirst(query, field, desc)
+                : ApplyThen(ordered, field, desc);
+        }
+
+        return ordered ?? query.OrderByDescending(s => s.SaleDate);
+    }
+
+    private static IOrderedQueryable<Sale> ApplyFirst(IQueryable<Sale> q, string field, bool desc) =>
+        field.ToLowerInvariant() switch
+        {
+            "salenumber" => desc ? q.OrderByDescending(s => s.SaleNumber) : q.OrderBy(s => s.SaleNumber),
+            "totalamount" => desc ? q.OrderByDescending(s => s.TotalAmount) : q.OrderBy(s => s.TotalAmount),
+            "cancelled" => desc ? q.OrderByDescending(s => s.Cancelled) : q.OrderBy(s => s.Cancelled),
+            _ => desc ? q.OrderByDescending(s => s.SaleDate) : q.OrderBy(s => s.SaleDate)
+        };
+
+    private static IOrderedQueryable<Sale> ApplyThen(IOrderedQueryable<Sale> q, string field, bool desc) =>
+        field.ToLowerInvariant() switch
+        {
+            "salenumber" => desc ? q.ThenByDescending(s => s.SaleNumber) : q.ThenBy(s => s.SaleNumber),
+            "totalamount" => desc ? q.ThenByDescending(s => s.TotalAmount) : q.ThenBy(s => s.TotalAmount),
+            "cancelled" => desc ? q.ThenByDescending(s => s.Cancelled) : q.ThenBy(s => s.Cancelled),
+            _ => desc ? q.ThenByDescending(s => s.SaleDate) : q.ThenBy(s => s.SaleDate)
+        };
+
+    protected virtual async Task DispatchAndClearEventsAsync(Sale sale, CancellationToken cancellationToken = default)
     {
         foreach (var domainEvent in sale.DomainEvents)
         {
+            if (_bus is not null)
+            {
+                await _bus.Send(domainEvent);
+            }
+
             _logger.LogInformation(
                 "Domain event {EventType} raised for sale {SaleId} ({SaleNumber})",
                 domainEvent.GetType().Name,

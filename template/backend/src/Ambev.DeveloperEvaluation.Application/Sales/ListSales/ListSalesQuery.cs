@@ -12,6 +12,10 @@ public class ListSalesQuery : IRequest<ListSalesResult>
     public bool? Cancelled { get; set; }
     public DateTime? MinSaleDate { get; set; }
     public DateTime? MaxSaleDate { get; set; }
-    public string OrderBy { get; set; } = "saleDate";
-    public bool OrderDescending { get; set; } = true;
+
+    /// <summary>
+    /// Multi-field ordering string, e.g. "totalAmount desc, saleDate asc".
+    /// Defaults to "saleDate desc" when null or empty.
+    /// </summary>
+    public string? Order { get; set; }
 }
