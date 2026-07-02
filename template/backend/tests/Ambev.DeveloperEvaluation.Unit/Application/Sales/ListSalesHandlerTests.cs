@@ -44,7 +44,7 @@ public class ListSalesHandlerTests
             Arg.Any<int>(), Arg.Any<int>(),
             Arg.Any<string?>(), Arg.Any<Guid?>(), Arg.Any<Guid?>(),
             Arg.Any<bool?>(), Arg.Any<DateTime?>(), Arg.Any<DateTime?>(),
-            Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            Arg.Any<IReadOnlyList<(string, bool)>?>(), Arg.Any<CancellationToken>())
             .Returns((sales.AsEnumerable(), 1));
 
         _mapper.Map<IEnumerable<GetSaleByIdResult>>(Arg.Any<IEnumerable<Sale>>()).Returns(mappedResults);
@@ -57,8 +57,7 @@ public class ListSalesHandlerTests
         result.TotalCount.Should().Be(1);
         result.CurrentPage.Should().Be(1);
         result.PageSize.Should().Be(10);
-        result.TotalPages.Should().Be(1);
-        result.Sales.Should().HaveCount(1);
+        result.Items.Should().HaveCount(1);
     }
 
     [Fact(DisplayName = "Given page size over 100 When handled Then clamps to 100")]
@@ -71,7 +70,7 @@ public class ListSalesHandlerTests
             1, 100,
             Arg.Any<string?>(), Arg.Any<Guid?>(), Arg.Any<Guid?>(),
             Arg.Any<bool?>(), Arg.Any<DateTime?>(), Arg.Any<DateTime?>(),
-            Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>())
+            Arg.Any<IReadOnlyList<(string, bool)>?>(), Arg.Any<CancellationToken>())
             .Returns((Enumerable.Empty<Sale>(), 0));
 
         _mapper.Map<IEnumerable<GetSaleByIdResult>>(Arg.Any<IEnumerable<Sale>>())
@@ -82,5 +81,33 @@ public class ListSalesHandlerTests
 
         // Then
         result.PageSize.Should().Be(100);
+    }
+
+    [Fact(DisplayName = "Given _order string When handled Then parsed into order terms")]
+    public async Task Given_OrderString_When_Handled_Then_ParsedCorrectly()
+    {
+        // Given — multi-field ordering
+        var query = new ListSalesQuery { Page = 1, Size = 10, Order = "totalAmount desc, saleDate asc" };
+
+        IReadOnlyList<(string, bool)>? capturedTerms = null;
+        _saleRepository.ListAsync(
+            Arg.Any<int>(), Arg.Any<int>(),
+            Arg.Any<string?>(), Arg.Any<Guid?>(), Arg.Any<Guid?>(),
+            Arg.Any<bool?>(), Arg.Any<DateTime?>(), Arg.Any<DateTime?>(),
+            Arg.Do<IReadOnlyList<(string, bool)>?>(t => capturedTerms = t),
+            Arg.Any<CancellationToken>())
+            .Returns((Enumerable.Empty<Sale>(), 0));
+
+        _mapper.Map<IEnumerable<GetSaleByIdResult>>(Arg.Any<IEnumerable<Sale>>())
+            .Returns(Enumerable.Empty<GetSaleByIdResult>());
+
+        // When
+        await _handler.Handle(query, CancellationToken.None);
+
+        // Then
+        capturedTerms.Should().NotBeNull();
+        capturedTerms!.Should().HaveCount(2);
+        capturedTerms[0].Should().Be(("totalAmount", true));
+        capturedTerms[1].Should().Be(("saleDate", false));
     }
 }
