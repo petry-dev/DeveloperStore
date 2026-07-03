@@ -1,0 +1,10 @@
+version: '3.8'
+
+services:
+  ambev.developerevaluation.database:
+    ports:
+      - "5432:5432"
+
+  ambev.developerevaluation.nosql:
+    ports:
+      - "27017:27017"
